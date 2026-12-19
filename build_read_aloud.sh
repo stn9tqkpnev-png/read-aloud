@@ -15,7 +15,7 @@ if [ -n "$NEED" ]; then pkg install -y $NEED; fi
 pkg install -y zipalign >/dev/null 2>&1 || true
 cat > AndroidManifest.xml <<'EOF_0'
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="84" android:versionName="2.4">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="85" android:versionName="2.5">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="読み上げ" android:icon="@mipmap/icon" android:allowBackup="false" android:hasFragileUserData="true">
@@ -1274,6 +1274,18 @@ public class AccessService extends AccessibilityService {
             private float touchX, touchY;
             private long downTime;
             private boolean moved;
+            private boolean longPressed;
+            private final android.os.Handler longHandler =
+                    new android.os.Handler(android.os.Looper.getMainLooper());
+            private final Runnable longRunnable = () -> {
+                if (!moved) {
+                    longPressed = true;
+                    android.content.Intent intent =
+                            new android.content.Intent(AccessService.this, MainActivity.class);
+                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                }
+            };
             @Override
             public boolean onTouch(View v, MotionEvent e) {
                 if (e.getAction() == MotionEvent.ACTION_DOWN) {
@@ -1281,13 +1293,18 @@ public class AccessService extends AccessibilityService {
                     touchX = e.getRawX(); touchY = e.getRawY();
                     downTime = System.currentTimeMillis();
                     moved = false;
+                    longPressed = false;
+                    longHandler.postDelayed(longRunnable, 600);
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
                     if (System.currentTimeMillis() - downTime < 400) return true;
                     int dx = Math.round(e.getRawX() - touchX);
                     int dy = Math.round(e.getRawY() - touchY);
-                    if (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) moved = true;
+                    if (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) {
+                        moved = true;
+                        longHandler.removeCallbacks(longRunnable);
+                    }
                     if (moved) {
                         params.x = Math.max(0, startX - dx);
                         params.y = Math.max(0, startY - dy);
@@ -1296,7 +1313,10 @@ public class AccessService extends AccessibilityService {
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
-                    if (moved) {
+                    longHandler.removeCallbacks(longRunnable);
+                    if (longPressed) {
+                        // 設定画面を開いたので何もしない
+                    } else if (moved) {
                         getSharedPreferences("settings", MODE_PRIVATE).edit()
                                 .putInt("buttonX", params.x)
                                 .putInt("buttonY", params.y).apply();
@@ -1411,13 +1431,8 @@ public class AccessService extends AccessibilityService {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(0, 0, 0, 0);
-        Button settings = barButton(bar, "\u2699");
-        settings.setOnClickListener(v -> {
-            endSelection();
-            android.content.Intent intent = new android.content.Intent(this, MainActivity.class);
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        });
+        Button rewind = barButton(bar, "\u23EE");
+        rewind.setOnClickListener(v -> { if (tts != null) tts.skip(-1); });
         playButton = barButton(bar, "\u25B6");
         playButton.setOnClickListener(v -> onPlayPressed());
         Button next = barButton(bar, "\u23ED");
@@ -1440,7 +1455,7 @@ public class AccessService extends AccessibilityService {
         bp.y = params != null ? params.y : dp(0);
         int barW = dp(224);
         if (buttonX > screenW / 2) {
-            // 左側: ⚙がスピーカーのあった場所に来る
+            // 左側: 巻き戻しがスピーカーのあった場所に来る
             bp.gravity = Gravity.BOTTOM | Gravity.START;
             bp.x = Math.max(0, Math.min(screenW - buttonX - dp(48), screenW - barW));
         } else {
@@ -1869,7 +1884,7 @@ fi
 rm -rf gen obj dexout res.zip base.apk aligned.apk assets lib
 mkdir gen obj dexout
 aapt2 compile --no-crunch --dir res -o res.zip
-aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 84 --version-name 2.4
+aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 85 --version-name 2.5
 javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d obj $(find src gen -name '*.java')
 d8 --release --min-api 26 --lib "$AJ" --output dexout $(find obj -name '*.class')
 zip -qj base.apk dexout/classes.dex

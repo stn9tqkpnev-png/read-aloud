@@ -15,7 +15,7 @@ if [ -n "$NEED" ]; then pkg install -y $NEED; fi
 pkg install -y zipalign >/dev/null 2>&1 || true
 cat > AndroidManifest.xml <<'EOF_0'
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="70" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="80" android:versionName="2.0">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="読み上げ" android:icon="@mipmap/icon" android:allowBackup="false">
@@ -109,6 +109,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        Tts.cleanupOldVoicevoxFiles(this);
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -118,7 +119,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("読み上げ");
+        title.setText("読み上げ v2.0");
         title.setTextColor(Color.WHITE);
         title.setTextSize(28);
         root.addView(title);
@@ -163,7 +164,7 @@ public class MainActivity extends Activity {
         stop.setOnClickListener(v -> tts.stop());
 
 
-        label(root, "音声エンジン");
+        label(root, "音声エンジン（Googleの声用）");
         engineSpinner = new Spinner(this);
         root.addView(engineSpinner);
         label(root, "声");
@@ -331,6 +332,42 @@ public class MainActivity extends Activity {
         tts = new Tts(this, this::loadVoices);
     }
 
+    private ArrayAdapter<String> darkAdapter(List<String> items) {
+        ArrayAdapter<String> a = new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_item, items) {
+            @Override
+            public android.view.View getView(int pos, android.view.View v,
+                    android.view.ViewGroup parent) {
+                android.widget.TextView tv = (android.widget.TextView)
+                        super.getView(pos, v, parent);
+                tv.setTextColor(android.graphics.Color.WHITE);
+                tv.setTextSize(16);
+                return tv;
+            }
+            @Override
+            public android.view.View getDropDownView(int pos, android.view.View v,
+                    android.view.ViewGroup parent) {
+                android.widget.TextView tv = (android.widget.TextView)
+                        super.getDropDownView(pos, v, parent);
+                tv.setTextColor(android.graphics.Color.WHITE);
+                tv.setTextSize(16);
+                tv.setBackgroundColor(Color.rgb(28, 34, 52));
+                tv.setPadding(dp(16), dp(14), dp(16), dp(14));
+                return tv;
+            }
+        };
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        return a;
+    }
+
+    private void styleSpinner(Spinner sp) {
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.rgb(28, 34, 52));
+        bg.setCornerRadius(dp(12));
+        sp.setPopupBackgroundDrawable(bg);
+    }
+
     private void loadVoices() {
         java.util.List<android.speech.tts.TextToSpeech.EngineInfo> engines = tts.engines();
         List<String> engineNames = new ArrayList<>();
@@ -341,19 +378,8 @@ public class MainActivity extends Activity {
             engineNames.add(engines.get(i).label + " (" + engines.get(i).name + ")");
             if (engines.get(i).name.equals(savedEngine)) engineSelected = i + 1;
         }
-        ArrayAdapter<String> engineAdapter = new ArrayAdapter<String>(this,
-                android.R.layout.simple_spinner_item, engineNames) {
-            @Override
-            public android.view.View getView(int pos, android.view.View v,
-                    android.view.ViewGroup parent) {
-                android.widget.TextView tv = (android.widget.TextView)
-                        super.getView(pos, v, parent);
-                tv.setTextColor(android.graphics.Color.WHITE);
-                return tv;
-            }
-        };
-        engineAdapter.setDropDownViewResource(
-                android.R.layout.simple_spinner_dropdown_item);
+        ArrayAdapter<String> engineAdapter = darkAdapter(engineNames);
+        styleSpinner(engineSpinner);
         engineSpinner.setAdapter(engineAdapter);
         engineSpinner.setSelection(engineSelected);
         engineSpinner.setOnItemSelectedListener(
@@ -370,40 +396,46 @@ public class MainActivity extends Activity {
         });
         voices = tts.japaneseVoices();
         List<String> names = new ArrayList<>();
-        names.add("標準の声");
+        names.add("標準の声（Google）");
         int selected = 0;
         String saved = prefs.getString("voice", "");
+        if (saved != null && saved.startsWith("voicevox:")) {
+            // 旧版のVOICEVOXの声が保存されていたら標準の声に戻す
+            saved = "";
+            prefs.edit().putString("voice", "").apply();
+        }
         for (int i = 0; i < voices.size(); i++) {
             names.add(voices.get(i).getName());
-            if (voices.get(i).getName().equals(saved)) selected = i + 1;
+            if (voices.get(i).getName().equals(saved)) {
+                selected = i + 1;
+            }
         }
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
-                android.R.layout.simple_spinner_item, names) {
-            @Override
-            public android.view.View getView(int pos, android.view.View v,
-                    android.view.ViewGroup parent) {
-                android.widget.TextView tv = (android.widget.TextView)
-                        super.getView(pos, v, parent);
-                tv.setTextColor(android.graphics.Color.WHITE);
-                return tv;
-            }
-            @Override
-            public android.view.View getDropDownView(int pos, android.view.View v,
-                    android.view.ViewGroup parent) {
-                android.widget.TextView tv = (android.widget.TextView)
-                        super.getDropDownView(pos, v, parent);
-                tv.setTextColor(android.graphics.Color.BLACK);
-                return tv;
-            }
-        };
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        ArrayAdapter<String> adapter = darkAdapter(names);
+        styleSpinner(voiceSpinner);
         voiceSpinner.setAdapter(adapter);
         voiceSpinner.setSelection(selected);
+        final boolean[] firstCallback = {true};
+        voiceSpinner.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> parent,
+                    android.view.View v, int pos, long id) {
+                if (firstCallback[0]) { firstCallback[0] = false; return; }
+                saveVoice();
+                tts.speak("これは読み上げの声の試聴です。");
+            }
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
     }
 
     private void saveVoice() {
         int pos = voiceSpinner.getSelectedItemPosition();
-        String name = pos <= 0 ? "" : voices.get(pos - 1).getName();
+        String name;
+        if (pos <= 0) {
+            name = "";
+        } else {
+            int idx = pos - 1;
+            name = idx < voices.size() ? voices.get(idx).getName() : "";
+        }
         prefs.edit().putString("voice", name).apply();
     }
 
@@ -585,6 +617,7 @@ public class Tts {
     public Tts(Context context, Ready callback) {
         active = this;
         this.context = context.getApplicationContext();
+        cleanupOldVoicevoxFiles(this.context);
         String engine = this.context.getSharedPreferences("settings",
                 Context.MODE_PRIVATE).getString("engine", "");
         TextToSpeech.OnInitListener listener = status -> {
@@ -604,6 +637,22 @@ public class Tts {
         } else {
             tts = new TextToSpeech(context, listener);
         }
+    }
+
+
+    /** 旧版で展開したVOICEVOXのモデル・辞書（約160MB）を消す。無ければ何もしない。 */
+    public static void cleanupOldVoicevoxFiles(final Context context) {
+        final java.io.File dir = new java.io.File(context.getFilesDir(), "voicevox");
+        if (!dir.exists()) return;
+        new Thread(() -> deleteRecursively(dir), "cleanup-old-files").start();
+    }
+
+    private static void deleteRecursively(java.io.File f) {
+        java.io.File[] children = f.listFiles();
+        if (children != null) {
+            for (java.io.File c : children) deleteRecursively(c);
+        }
+        f.delete();
     }
 
     public java.util.List<TextToSpeech.EngineInfo> engines() {
@@ -628,17 +677,24 @@ public class Tts {
         tts.setSpeechRate(p.getInt("rate", 100) / 100f);
         tts.setPitch(p.getInt("pitch", 100) / 100f);
         String name = p.getString("voice", "");
-        if (name != null && !name.isEmpty()) {
+        if (name != null && !name.isEmpty() && !name.startsWith("voicevox:")) {
             for (Voice v : japaneseVoices()) {
                 if (v.getName().equals(name)) { tts.setVoice(v); break; }
             }
         }
     }
 
+    /** 読み上げる部品1つ分。枠表示は部品単位で移る。 */
     private final java.util.List<String> queue = new ArrayList<>();
+    /** queueの各項目が、元の部品一覧の何番目か（枠表示用）。 */
+    private final java.util.List<Integer> queueUnitIndex = new ArrayList<>();
+    /** queueの各項目の前に空ける間（ミリ秒）。0は文の続きで間を空けない。 */
+    private final java.util.List<Integer> queueGapMs = new ArrayList<>();
     private int queueIndex = 0;
-    private boolean paused = false;
-    private boolean speaking = false;
+    /** 止める・一時停止・次へで古い読み上げの完了通知を無視するための番号。 */
+    private int session = 0;
+    private volatile boolean paused = false;
+    private volatile boolean speaking = false;
     public Runnable onStateChanged;
     public java.util.function.Consumer<String> onSentence;
     public java.util.function.IntConsumer onUnitIndex;
@@ -677,102 +733,196 @@ public class Tts {
         if (!ready || rawText == null || rawText.trim().isEmpty()) return;
         String text = preprocess(rawText);
         queue.clear();
+        queueUnitIndex.clear();
+        queueGapMs.clear();
         for (String s : text.split("(?<=。|！|？|\\n)")) {
-            if (!s.trim().isEmpty()) queue.add(s.trim());
+            if (!s.trim().isEmpty()) {
+                queueUnitIndex.add(queue.size());
+                queueGapMs.add(queue.isEmpty() ? 0 : 250);
+                queue.add(s.trim());
+            }
         }
-        if (queue.isEmpty()) queue.add(text);
+        if (queue.isEmpty()) { queueUnitIndex.add(0); queueGapMs.add(0); queue.add(text); }
         queueIndex = 0;
         paused = false;
         speaking = true;
-        speakCurrent();
+        enqueueFrom(0);
         notifyState();
+    }
+
+    /** 文末の句読点で終わっているか。閉じ括弧や引用符が後ろに付いていてもよい。 */
+    private static boolean endsSentence(String s) {
+        int i = s.length() - 1;
+        while (i >= 0 && "」』）)】〉》\"'”’ ".indexOf(s.charAt(i)) >= 0) i--;
+        if (i < 0) return true;
+        char c = s.charAt(i);
+        return c == '。' || c == '！' || c == '？' || c == '!' || c == '?'
+                || c == '…' || c == '‥';
     }
 
     public void speakUnits(java.util.List<String> rawUnits) {
         if (!ready || rawUnits == null || rawUnits.isEmpty()) return;
         queue.clear();
-        for (String u : rawUnits) {
-            String t = preprocess(u).trim();
-            if (!t.isEmpty()) queue.add(t);
+        queueUnitIndex.clear();
+        queueGapMs.clear();
+        // 部品ごとに読み上げを積むので、枠表示は今読んでいる部品へ移る。
+        // 文の途中で分かれた部品（リンクや太字で割れた段落）は間を空けずに
+        // 続けて読み、シェアボタン・見出し・メニューのような独立した短い
+        // 部品の前では短い間を空けて区切る。
+        String prevRaw = null;
+        int groupChars = 0;
+        int groupUnits = 0;
+        for (int i = 0; i < rawUnits.size(); i++) {
+            String raw = rawUnits.get(i) == null ? "" : rawUnits.get(i).trim();
+            if (raw.isEmpty()) continue;
+            String t = preprocess(raw).trim();
+            if (t.isEmpty()) continue;
+            int gap;
+            if (prevRaw == null) {
+                gap = 0;
+            } else if (endsSentence(prevRaw)) {
+                gap = 350;
+            } else if (groupChars < 15) {
+                // 前が短い独立部品（シェアボタン・見出し等）なら区切る
+                gap = 350;
+            } else {
+                // 長い文の続きなので間を空けない
+                gap = 0;
+            }
+            if (gap > 0 || prevRaw == null) {
+                groupChars = raw.length();
+                groupUnits = 1;
+            } else {
+                groupChars += raw.length();
+                groupUnits++;
+                if (groupChars >= 200 || groupUnits >= 8) {
+                    // 長く続いたら次は区切り直す（ただし間は空けない）
+                    groupChars = raw.length();
+                    groupUnits = 1;
+                }
+            }
+            queueUnitIndex.add(i);
+            queueGapMs.add(gap);
+            queue.add(t);
+            prevRaw = raw;
         }
         if (queue.isEmpty()) return;
         queueIndex = 0;
         paused = false;
         speaking = true;
-        speakCurrent();
+        enqueueFrom(0);
         notifyState();
     }
 
-    private void speakCurrent() {
-        if (queueIndex >= queue.size()) {
+    /** start番目の部品から最後まで、間を挟みながら順に積む。 */
+    private void enqueueFrom(final int start) {
+        if (start >= queue.size()) {
             speaking = false;
             paused = false;
             notifyState();
             return;
         }
         applySettings();
-        if (onUnitIndex != null) {
-            final int idx = queueIndex;
-            new android.os.Handler(android.os.Looper.getMainLooper())
-                    .post(() -> onUnitIndex.accept(idx));
-        }
-        if (onSentence != null) {
-            final String sentence = queue.get(queueIndex);
-            new android.os.Handler(android.os.Looper.getMainLooper())
-                    .post(() -> onSentence.accept(sentence));
-        }
+        final int mySession = ++session;
+        SharedPreferences p = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        boolean longPause = p.getBoolean("longPause", false);
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override public void onStart(String id) {}
+            private int indexOf(String id) {
+                if (id == null || !id.startsWith("u" + mySession + "_")) return -1;
+                try { return Integer.parseInt(id.substring(id.indexOf('_') + 1)); }
+                catch (Exception e) { return -1; }
+            }
+            @Override public void onStart(String id) {
+                int idx = indexOf(id);
+                if (idx < 0 || mySession != session || !speaking) return;
+                queueIndex = idx;
+                final int unit = idx < queueUnitIndex.size() ? queueUnitIndex.get(idx) : idx;
+                final String sentence = queue.get(idx);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    if (onUnitIndex != null) onUnitIndex.accept(unit);
+                    if (onSentence != null) onSentence.accept(sentence);
+                    showNotification();
+                });
+            }
             @Override public void onDone(String id) {
-                if ("lead".equals(id) || "pause".equals(id)) return;
-                if (!paused && speaking) {
-                    queueIndex++;
-                    SharedPreferences p = context.getSharedPreferences(
-                            "settings", Context.MODE_PRIVATE);
-                    if (p.getBoolean("longPause", false) && queueIndex < queue.size()) {
-                        tts.playSilentUtterance(700, TextToSpeech.QUEUE_ADD, "pause");
-                        new android.os.Handler(android.os.Looper.getMainLooper())
-                                .postDelayed(() -> { if (speaking && !paused) speakCurrent(); }, 750);
-                    } else {
-                        speakCurrent();
-                    }
+                int idx = indexOf(id);
+                if (idx < 0 || mySession != session) return;
+                if (idx >= queue.size() - 1 && speaking && !paused) {
+                    speaking = false;
+                    paused = false;
+                    notifyState();
                 }
             }
             @Override public void onError(String id) {
-                if (!paused && speaking) {
-                    queueIndex++;
-                    speakCurrent();
+                int idx = indexOf(id);
+                if (idx < 0 || mySession != session) return;
+                if (idx >= queue.size() - 1 && speaking && !paused) {
+                    speaking = false;
+                    paused = false;
+                    notifyState();
                 }
             }
         });
-        if (queueIndex == 0) {
-            tts.playSilentUtterance(700, TextToSpeech.QUEUE_FLUSH, "lead");
-            tts.speak("、" + queue.get(queueIndex), TextToSpeech.QUEUE_ADD, null, "read" + queueIndex);
-        } else {
-            tts.speak(queue.get(queueIndex), TextToSpeech.QUEUE_FLUSH, null, "read" + queueIndex);
+        boolean first = true;
+        for (int i = start; i < queue.size(); i++) {
+            int gap = queueGapMs.get(i);
+            if (longPause && gap > 0) gap = Math.max(gap, 700);
+            if (first) {
+                tts.playSilentUtterance(700, TextToSpeech.QUEUE_FLUSH, "lead");
+                tts.speak("、" + queue.get(i), TextToSpeech.QUEUE_ADD, null,
+                        "u" + mySession + "_" + i);
+                first = false;
+            } else {
+                if (gap > 0) {
+                    tts.playSilentUtterance(gap, TextToSpeech.QUEUE_ADD,
+                            "gap" + mySession + "_" + i);
+                }
+                tts.speak(queue.get(i), TextToSpeech.QUEUE_ADD, null,
+                        "u" + mySession + "_" + i);
+            }
         }
+        queueIndex = start;
     }
 
     public void pause() {
         if (!speaking || paused) return;
         paused = true;
-        tts.stop();
+        session++;
+        if (tts != null) tts.stop();
         notifyState();
     }
 
     public void resume() {
         if (!speaking || !paused) return;
         paused = false;
-        speakCurrent();
+        enqueueFrom(queueIndex);
         notifyState();
     }
 
     public void skip(int delta) {
-        if (!speaking) return;
-        queueIndex = Math.max(0, Math.min(queue.size() - 1, queueIndex + delta));
+        if (!speaking || queue.isEmpty()) return;
+        int target = queueIndex;
+        if (delta > 0) {
+            // 次の区切り（間を空ける部品）へ進む
+            target = queue.size() - 1;
+            for (int i = queueIndex + 1; i < queue.size(); i++) {
+                if (queueGapMs.get(i) > 0) { target = i; break; }
+            }
+        } else if (delta < 0) {
+            // 今の区切りの先頭、既に先頭なら前の区切りの先頭へ戻る
+            int head = queueIndex;
+            while (head > 0 && queueGapMs.get(head) == 0) head--;
+            if (head == queueIndex && head > 0) {
+                head--;
+                while (head > 0 && queueGapMs.get(head) == 0) head--;
+            }
+            target = head;
+        }
+        queueIndex = target;
         paused = false;
-        tts.stop();
-        speakCurrent();
+        session++;
+        if (tts != null) tts.stop();
+        enqueueFrom(target);
         notifyState();
     }
 
@@ -821,10 +971,14 @@ public class Tts {
     public void stop() {
         speaking = false;
         paused = false;
+        session++;
         queue.clear();
+        queueUnitIndex.clear();
+        queueGapMs.clear();
         if (tts != null) tts.stop();
         notifyState();
     }
+
     public void shutdown() { if (tts != null) { tts.stop(); tts.shutdown(); } }
 }
 EOF_4
@@ -866,11 +1020,15 @@ public class AccessService extends AccessibilityService {
     private String currentSentenceKey = null;
     private int currentUnitIndex = -1;
     private long lastScrollRefresh = 0;
+    private final android.os.Handler refreshHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean refreshScheduled = false;
     private WindowManager.LayoutParams params;
 
     @Override
     protected void onServiceConnected() {
         instance = this;
+        Tts.cleanupOldVoicevoxFiles(this);
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         showButton();
     }
@@ -1173,12 +1331,12 @@ public class AccessService extends AccessibilityService {
         highlightRects.clear();
         highlightTexts.clear();
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root != null) collectText(root, rect, texts);
+        if (root != null) collectText(root, rect, texts, new java.util.HashSet<>(texts));
         if (texts.isEmpty()) {
             try {
                 for (android.view.accessibility.AccessibilityWindowInfo win : getWindows()) {
                     AccessibilityNodeInfo r = win.getRoot();
-                    if (r != null && r != root) collectText(r, rect, texts);
+                    if (r != null && r != root) collectText(r, rect, texts, new java.util.HashSet<>(texts));
                 }
             } catch (Exception ignored) {}
         }
@@ -1190,7 +1348,8 @@ public class AccessService extends AccessibilityService {
         speakUnits(texts);
     }
 
-    private void collectText(AccessibilityNodeInfo node, Rect rect, List<String> out) {
+    private void collectText(AccessibilityNodeInfo node, Rect rect, List<String> out,
+            java.util.Set<String> seen) {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (Rect.intersects(bounds, rect)) {
@@ -1206,13 +1365,13 @@ public class AccessService extends AccessibilityService {
             }
             if (text != null && text.toString().trim().length() > 0) {
                 String s = text.toString().trim();
-                if (!out.contains(s)) { out.add(s); highlightRects.add(new Rect(bounds)); highlightTexts.add(s); }
+                if (seen.add(s)) { out.add(s); highlightRects.add(new Rect(bounds)); highlightTexts.add(s); }
             }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collectText(child, rect, out);
+                collectText(child, rect, out, seen);
                 child.recycle();
             }
         }
@@ -1278,7 +1437,7 @@ public class AccessService extends AccessibilityService {
         highlightTexts.clear(); highlightRects.clear();
         Rect full = new Rect(0, 0, 100000, 100000);
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root != null) collectText(root, full, texts);
+        if (root != null) collectText(root, full, texts, new java.util.HashSet<>());
         Rect hit = null;
         for (int i = 0; i < highlightTexts.size(); i++) {
             if (highlightTexts.get(i).equals(exactText)) { hit = highlightRects.get(i); break; }
@@ -1296,7 +1455,7 @@ public class AccessService extends AccessibilityService {
         highlightTexts.clear(); highlightRects.clear();
         Rect full = new Rect(0, 0, 100000, 100000);
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root != null) collectText(root, full, texts);
+        if (root != null) collectText(root, full, texts, new java.util.HashSet<>());
         String probe = currentSentenceKey.substring(0, Math.min(12, currentSentenceKey.length()));
         Rect hit = null;
         for (int i = 0; i < highlightTexts.size(); i++) {
@@ -1357,15 +1516,30 @@ public class AccessService extends AccessibilityService {
         speakText(text);
     }
 
+    // 枠の追随は間引く。広告・動画で画面内容が頻繁に変わるページでも
+    // メインスレッドを塞がず、ボタンのタップを処理できるようにするため。
+    private void scheduleRefreshHighlight() {
+        if (refreshScheduled) return;
+        refreshScheduled = true;
+        long wait = Math.max(0, 500 - (System.currentTimeMillis() - lastScrollRefresh));
+        refreshHandler.postDelayed(() -> {
+            refreshScheduled = false;
+            lastScrollRefresh = System.currentTimeMillis();
+            if (highlight != null && currentSentenceKey != null
+                    && currentSentenceKey.length() > 3) {
+                refreshHighlightFromScreen();
+            }
+        }, wait);
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (button != null) button.invalidate();
         int et = event.getEventType();
         if ((et == AccessibilityEvent.TYPE_VIEW_SCROLLED
                 || et == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
                 && highlight != null && currentSentenceKey != null
                 && currentSentenceKey.length() > 3) {
-            refreshHighlightFromScreen();
+            scheduleRefreshHighlight();
         }
         if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             try {
@@ -1516,10 +1690,11 @@ if [ -z "$AJ" ]; then
     python3 -c 'import urllib.request; urllib.request.urlretrieve("https://github.com/Reginer/aosp-android-jar/raw/main/android-34/android.jar", "android.jar")'
     AJ="$D/android.jar"
 fi
-rm -rf gen obj dexout res.zip base.apk aligned.apk
+
+rm -rf gen obj dexout res.zip base.apk aligned.apk assets lib
 mkdir gen obj dexout
 aapt2 compile --no-crunch --dir res -o res.zip
-aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 70 --version-name 1.0
+aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 80 --version-name 2.0
 javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d obj $(find src gen -name '*.java')
 d8 --release --min-api 26 --lib "$AJ" --output dexout $(find obj -name '*.class')
 zip -qj base.apk dexout/classes.dex

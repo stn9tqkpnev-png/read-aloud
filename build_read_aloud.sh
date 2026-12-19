@@ -15,10 +15,10 @@ if [ -n "$NEED" ]; then pkg install -y $NEED; fi
 pkg install -y zipalign >/dev/null 2>&1 || true
 cat > AndroidManifest.xml <<'EOF_0'
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="80" android:versionName="2.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="81" android:versionName="2.1">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="読み上げ" android:icon="@mipmap/icon" android:allowBackup="false">
+    <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="読み上げ" android:icon="@mipmap/icon" android:allowBackup="false" android:hasFragileUserData="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("読み上げ v2.0");
+        title.setText("読み上げ v2.1");
         title.setTextColor(Color.WHITE);
         title.setTextSize(28);
         root.addView(title);
@@ -1694,7 +1694,7 @@ fi
 rm -rf gen obj dexout res.zip base.apk aligned.apk assets lib
 mkdir gen obj dexout
 aapt2 compile --no-crunch --dir res -o res.zip
-aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 80 --version-name 2.0
+aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 81 --version-name 2.1
 javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d obj $(find src gen -name '*.java')
 d8 --release --min-api 26 --lib "$AJ" --output dexout $(find obj -name '*.class')
 zip -qj base.apk dexout/classes.dex

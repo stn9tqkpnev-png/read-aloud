@@ -15,7 +15,7 @@ if [ -n "$NEED" ]; then pkg install -y $NEED; fi
 pkg install -y zipalign >/dev/null 2>&1 || true
 cat > AndroidManifest.xml <<'EOF_0'
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="81" android:versionName="2.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="84" android:versionName="2.4">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="読み上げ" android:icon="@mipmap/icon" android:allowBackup="false" android:hasFragileUserData="true">
@@ -87,6 +87,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -100,6 +101,8 @@ public class MainActivity extends Activity {
     private TextView rateLabel;
     private TextView pitchLabel;
     private SharedPreferences prefs;
+    private TextView dictCountLabel;
+    private LinearLayout dictListLayout;
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -119,7 +122,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("読み上げ v2.1");
+        title.setText("読み上げ v2.4");
         title.setTextColor(Color.WHITE);
         title.setTextSize(28);
         root.addView(title);
@@ -274,28 +277,31 @@ public class MainActivity extends Activity {
             root.addView(s);
         }
 
-        label(root, "読み方の辞書（1行に「言葉=読み」）");
-        final EditText dict = new EditText(this);
-        dict.setText(prefs.getString("dictionary", ""));
-        dict.setTextColor(Color.WHITE);
-        dict.setHint("例: Workbench Note=ワークベンチノート");
-        dict.setHintTextColor(Color.rgb(120, 130, 145));
-        dict.setMinLines(2);
-        dict.setBackground(cardBg());
-        dict.setPadding(dp(16), dp(12), dp(16), dp(12));
-        root.addView(dict);
-        Button dictSave = button(root, "辞書を保存");
-        dictSave.setOnClickListener(v ->
-                prefs.edit().putString("dictionary", dict.getText().toString()).apply());
+        label(root, "読み方の辞書");
+        dictCountLabel = new TextView(this);
+        dictCountLabel.setTextColor(Color.rgb(167, 176, 188));
+        dictCountLabel.setTextSize(14);
+        root.addView(dictCountLabel);
+        dictListLayout = new LinearLayout(this);
+        dictListLayout.setOrientation(LinearLayout.VERTICAL);
+        root.addView(dictListLayout);
+        Button dictAdd = button(root, "辞書に追加する");
+        dictAdd.setOnClickListener(v -> showDictEditDialog(null, ""));
+        refreshDictionaryList();
 
         label(root, "声のプリセット");
-        LinearLayout presetRow = new LinearLayout(this);
-        presetRow.setOrientation(LinearLayout.HORIZONTAL);
-        root.addView(presetRow);
         for (int i = 1; i <= 3; i++) {
             final int slot = i;
+            LinearLayout presetRow = new LinearLayout(this);
+            presetRow.setOrientation(LinearLayout.HORIZONTAL);
+            presetRow.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            root.addView(presetRow);
             Button save = new Button(this);
             save.setText(slot + "に保存");
+            save.setMinWidth(0);
+            save.setMinimumWidth(0);
             save.setOnClickListener(v -> {
                 saveVoice();
                 prefs.edit()
@@ -304,9 +310,14 @@ public class MainActivity extends Activity {
                         .putInt("preset" + slot + "pitch", prefs.getInt("pitch", 100))
                         .apply();
             });
-            presetRow.addView(save);
+            LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            saveLp.setMargins(0, dp(3), dp(3), dp(3));
+            presetRow.addView(save, saveLp);
             Button load = new Button(this);
             load.setText(slot + "を使う");
+            load.setMinWidth(0);
+            load.setMinimumWidth(0);
             load.setOnClickListener(v -> {
                 prefs.edit()
                         .putString("voice", prefs.getString("preset" + slot + "voice", ""))
@@ -315,7 +326,10 @@ public class MainActivity extends Activity {
                         .apply();
                 recreate();
             });
-            presetRow.addView(load);
+            LinearLayout.LayoutParams loadLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            loadLp.setMargins(dp(3), dp(3), 0, dp(3));
+            presetRow.addView(load, loadLp);
         }
 
         Button access = button(root, "ユーザー補助の設定を開く");
@@ -437,6 +451,167 @@ public class MainActivity extends Activity {
             name = idx < voices.size() ? voices.get(idx).getName() : "";
         }
         prefs.edit().putString("voice", name).apply();
+    }
+
+    // 辞書は今まで通り「言葉=読み」を1行ずつ dictionary に保存する。
+    // 一覧・追加・編集・削除はその中身を読み書きするだけ。
+    private java.util.Map<String, String> parseDictionary() {
+        java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
+        String dict = prefs.getString("dictionary", "");
+        if (dict != null) {
+            for (String line : dict.split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq > 0) {
+                    String key = line.substring(0, eq).trim();
+                    String value = line.substring(eq + 1).trim();
+                    if (!key.isEmpty() && !value.isEmpty()) map.put(key, value);
+                }
+            }
+        }
+        return map;
+    }
+
+    private void storeDictionary(java.util.Map<String, String> map) {
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : map.entrySet()) {
+            sb.append(e.getKey()).append("=").append(e.getValue()).append("\n");
+        }
+        prefs.edit().putString("dictionary", sb.toString()).commit();
+        refreshDictionaryList();
+    }
+
+    private void refreshDictionaryList() {
+        if (dictListLayout == null || dictCountLabel == null) return;
+        java.util.Map<String, String> map = parseDictionary();
+        dictCountLabel.setText("登録済み: " + map.size() + "件");
+        dictListLayout.removeAllViews();
+        if (map.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("まだ登録がありません");
+            empty.setTextSize(14);
+            empty.setTextColor(Color.rgb(167, 176, 188));
+            empty.setPadding(0, dp(4), 0, dp(4));
+            dictListLayout.addView(empty);
+            return;
+        }
+        for (final java.util.Map.Entry<String, String> e : map.entrySet()) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(3), 0, dp(3));
+            TextView text = new TextView(this);
+            text.setText(e.getKey() + " → " + e.getValue());
+            text.setTextSize(15);
+            text.setTextColor(Color.WHITE);
+            text.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(text);
+            row.addView(smallButton("編集", v ->
+                    showDictEditDialog(e.getKey(), e.getValue())));
+            row.addView(smallButton("削除", v ->
+                    confirmDeleteDict(e.getKey(), e.getValue())));
+            dictListLayout.addView(row);
+        }
+    }
+
+    private Button smallButton(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(13);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.rgb(28, 34, 52));
+        bg.setCornerRadius(dp(16));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(40));
+        lp.setMargins(dp(6), 0, 0, 0);
+        b.setLayoutParams(lp);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private EditText dictEditField(String hint, String value) {
+        EditText edit = new EditText(this);
+        edit.setText(value);
+        edit.setHint(hint);
+        edit.setTextColor(Color.WHITE);
+        edit.setHintTextColor(Color.rgb(120, 130, 145));
+        edit.setSingleLine(true);
+        edit.setBackground(cardBg());
+        edit.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        edit.setLayoutParams(lp);
+        return edit;
+    }
+
+    // oldKey が null なら新規追加。
+    private void showDictEditDialog(final String oldKey, String oldValue) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(10));
+        box.setBackgroundColor(Color.rgb(15, 18, 28));
+        final EditText keyEdit = dictEditField("言葉", oldKey == null ? "" : oldKey);
+        box.addView(keyEdit);
+        final EditText valueEdit = dictEditField("読み", oldValue);
+        box.addView(valueEdit);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(oldKey == null ? "辞書に追加" : "辞書を編集")
+                .setView(box)
+                .setPositiveButton("保存", (dialog, which) -> {
+                    String key = keyEdit.getText().toString().trim();
+                    String value = valueEdit.getText().toString().trim();
+                    if (key.isEmpty() || value.isEmpty()
+                            || key.contains("=") || key.contains("\n")
+                            || value.contains("\n")) {
+                        Toast.makeText(this,
+                                "言葉と読みの両方を入れてください",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    java.util.Map<String, String> map =
+                            new java.util.LinkedHashMap<>();
+                    boolean placed = false;
+                    for (java.util.Map.Entry<String, String> e
+                            : parseDictionary().entrySet()) {
+                        if (e.getKey().equals(oldKey) || e.getKey().equals(key)) {
+                            if (!placed) {
+                                map.put(key, value);
+                                placed = true;
+                            }
+                        } else {
+                            map.put(e.getKey(), e.getValue());
+                        }
+                    }
+                    if (!placed) map.put(key, value);
+                    storeDictionary(map);
+                    Toast.makeText(this, "保存しました",
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
+    }
+
+    private void confirmDeleteDict(final String key, String value) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("辞書から消しますか")
+                .setMessage(key + " → " + value)
+                .setPositiveButton("消す", (dialog, which) -> {
+                    java.util.Map<String, String> map = parseDictionary();
+                    map.remove(key);
+                    storeDictionary(map);
+                    Toast.makeText(this, "消しました",
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
     }
 
     private TextView label(LinearLayout root, String text) {
@@ -1694,7 +1869,7 @@ fi
 rm -rf gen obj dexout res.zip base.apk aligned.apk assets lib
 mkdir gen obj dexout
 aapt2 compile --no-crunch --dir res -o res.zip
-aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 81 --version-name 2.1
+aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 84 --version-name 2.4
 javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d obj $(find src gen -name '*.java')
 d8 --release --min-api 26 --lib "$AJ" --output dexout $(find obj -name '*.class')
 zip -qj base.apk dexout/classes.dex

@@ -1889,10 +1889,20 @@ javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d obj $(find src gen -name 
 d8 --release --min-api 26 --lib "$AJ" --output dexout $(find obj -name '*.class')
 zip -qj base.apk dexout/classes.dex
 if command -v zipalign >/dev/null 2>&1; then zipalign -f 4 base.apk aligned.apk; else cp base.apk aligned.apk; fi
-if [ ! -f key.jks ]; then
-    keytool -genkeypair -keystore key.jks -alias k -keyalg RSA -keysize 2048 -validity 10000 -storepass $KEY_PASSWORD -keypass $KEY_PASSWORD -dname "CN=read-aloud"
+# 署名鍵のパスワードは、環境変数か端末内だけの設定ファイルから読む
+KEY_PASSWORD="${KEY_PASSWORD:-}"
+if [ -z "$KEY_PASSWORD" ] && [ -f "$HOME/.config/workbenchnote/read-aloud-key-password" ]; then
+    KEY_PASSWORD="$(cat "$HOME/.config/workbenchnote/read-aloud-key-password")"
 fi
-apksigner sign --ks key.jks --ks-pass pass:$KEY_PASSWORD --key-pass pass:$KEY_PASSWORD --out read-aloud.apk aligned.apk
+if [ -z "$KEY_PASSWORD" ]; then
+    printf "署名鍵のパスワード: "
+    read -s KEY_PASSWORD
+    echo
+fi
+if [ ! -f key.jks ]; then
+    keytool -genkeypair -keystore key.jks -alias k -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KEY_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=read-aloud"
+fi
+apksigner sign --ks key.jks --ks-pass "pass:$KEY_PASSWORD" --key-pass "pass:$KEY_PASSWORD" --out read-aloud.apk aligned.apk
 cp read-aloud.apk /sdcard/Download/read-aloud.apk 2>/dev/null || true
 echo "BUILD_OK"
 aapt2 dump badging read-aloud.apk | head -n 4

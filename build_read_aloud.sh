@@ -15,7 +15,7 @@ if [ -n "$NEED" ]; then pkg install -y $NEED; fi
 pkg install -y zipalign >/dev/null 2>&1 || true
 cat > AndroidManifest.xml <<'EOF_0'
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="85" android:versionName="2.5">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.workbenchnote.readaloud" android:versionCode="87" android:versionName="2.7">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="読み上げ" android:icon="@mipmap/icon" android:allowBackup="false" android:hasFragileUserData="true">
@@ -122,13 +122,13 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("読み上げ v2.4");
+        title.setText("読み上げ v2.7");
         title.setTextColor(Color.WHITE);
         title.setTextSize(28);
         root.addView(title);
 
         TextView desc = new TextView(this);
-        desc.setText("文章を選択して「読み上げ」を選ぶか、ここに貼り付けて読ませます。声・速さ・高さを選べます。");
+        desc.setText("スピーカーのボタンを押して範囲を選ぶか、操作バーの再生で画面全体を読み上げます。文章を選択して「読み上げ」を選ぶ、共有する、ここに貼り付ける方法もあります。パスワード欄は読みません。文章は選んだ音声エンジンへ渡ります。エンジンや声によっては、ネットワーク経由で音声を作る場合があります。");
         desc.setTextColor(Color.rgb(167, 176, 188));
         desc.setTextSize(16);
         desc.setPadding(0, dp(12), 0, dp(16));
@@ -343,7 +343,7 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         }
-        tts = new Tts(this, this::loadVoices);
+        tts = Tts.shared(this, this::loadVoices);
     }
 
     private ArrayAdapter<String> darkAdapter(List<String> items) {
@@ -653,7 +653,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (tts != null) tts.shutdown();
+        // エンジンは浮遊ボタン側と共通なので、設定画面を閉じても止めない
         super.onDestroy();
     }
 
@@ -743,7 +743,7 @@ import android.content.Intent;
 import android.os.Bundle;
 
 public class ReadActivity extends Activity {
-    private static Tts tts;
+    private Tts tts;
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -756,8 +756,8 @@ public class ReadActivity extends Activity {
             text = i.getStringExtra(Intent.EXTRA_TEXT);
         }
         final String speakText = text;
-        tts = new Tts(this, () -> {
-            if (speakText != null) tts.speak(speakText);
+        tts = Tts.shared(this, () -> {
+            if (speakText != null && !speakText.trim().isEmpty()) tts.speak(speakText);
             finish();
         });
     }
@@ -788,6 +788,40 @@ public class Tts {
     private final Context context;
     private TextToSpeech tts;
     private boolean ready = false;
+    private boolean initDone = false;
+    private boolean dead = false;
+    private String engineName = "";
+    private final java.util.List<Ready> pending = new ArrayList<>();
+
+    /** エンジンはアプリ全体で1つだけ使う。設定でエンジンが変わったら作り直す。 */
+    public static synchronized Tts shared(Context context, Ready callback) {
+        String engine = context.getApplicationContext()
+                .getSharedPreferences("settings", Context.MODE_PRIVATE)
+                .getString("engine", "");
+        if (active != null && (active.dead || !engine.equals(active.engineName))) {
+            active.shutdown();
+            active = null;
+        }
+        if (active == null) {
+            active = new Tts(context, callback);
+            return active;
+        }
+        if (callback != null) {
+            if (active.initDone) {
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .post(callback::onReady);
+            } else {
+                active.pending.add(callback);
+            }
+        }
+        return active;
+    }
+
+    private void toast(String msg) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                android.widget.Toast.makeText(context, msg,
+                        android.widget.Toast.LENGTH_LONG).show());
+    }
 
     public Tts(Context context, Ready callback) {
         active = this;
@@ -795,17 +829,28 @@ public class Tts {
         cleanupOldVoicevoxFiles(this.context);
         String engine = this.context.getSharedPreferences("settings",
                 Context.MODE_PRIVATE).getString("engine", "");
+        engineName = engine == null ? "" : engine;
+        if (callback != null) pending.add(callback);
         TextToSpeech.OnInitListener listener = status -> {
             ready = status == TextToSpeech.SUCCESS;
+            initDone = true;
             if (ready) {
-                tts.setLanguage(Locale.JAPANESE);
+                int lang = tts.setLanguage(Locale.JAPANESE);
+                if (lang == TextToSpeech.LANG_MISSING_DATA
+                        || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    toast("日本語の声が見つかりません。音声エンジンの設定を確認してください");
+                }
                 tts.setAudioAttributes(new android.media.AudioAttributes.Builder()
                         .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build());
                 applySettings();
+            } else {
+                toast("音声エンジンを起動できませんでした");
             }
-            if (callback != null) callback.onReady();
+            java.util.List<Ready> cbs = new ArrayList<>(pending);
+            pending.clear();
+            for (Ready r : cbs) r.onReady();
         };
         if (engine != null && !engine.isEmpty()) {
             tts = new TextToSpeech(context, listener, engine);
@@ -904,20 +949,47 @@ public class Tts {
         return out;
     }
 
+    /** 長い文はエンジンの上限に収まる長さに割って積む。 */
+    private void addQueue(String text, int unitIndex, int gap) {
+        int max = 3000;
+        try {
+            int limit = TextToSpeech.getMaxSpeechInputLength();
+            if (limit > 100) max = Math.min(max, limit - 10);
+        } catch (Exception ignored) {}
+        String rest = text;
+        boolean first = true;
+        while (rest.length() > max) {
+            int cut = max;
+            for (int i = max; i > max / 2; i--) {
+                char c = rest.charAt(i - 1);
+                if (c == '。' || c == '、' || c == ' ' || c == '\n') { cut = i; break; }
+            }
+            queueUnitIndex.add(unitIndex);
+            queueGapMs.add(first ? gap : 0);
+            queue.add(rest.substring(0, cut).trim());
+            rest = rest.substring(cut).trim();
+            first = false;
+        }
+        if (!rest.isEmpty()) {
+            queueUnitIndex.add(unitIndex);
+            queueGapMs.add(first ? gap : 0);
+            queue.add(rest);
+        }
+    }
+
     public void speak(String rawText) {
-        if (!ready || rawText == null || rawText.trim().isEmpty()) return;
+        if (rawText == null || rawText.trim().isEmpty()) return;
+        if (!ready) { toast("音声エンジンの準備ができていません"); return; }
         String text = preprocess(rawText);
         queue.clear();
         queueUnitIndex.clear();
         queueGapMs.clear();
         for (String s : text.split("(?<=。|！|？|\\n)")) {
             if (!s.trim().isEmpty()) {
-                queueUnitIndex.add(queue.size());
-                queueGapMs.add(queue.isEmpty() ? 0 : 250);
-                queue.add(s.trim());
+                addQueue(s.trim(), queue.size(), queue.isEmpty() ? 0 : 250);
             }
         }
-        if (queue.isEmpty()) { queueUnitIndex.add(0); queueGapMs.add(0); queue.add(text); }
+        if (queue.isEmpty()) addQueue(text, 0, 0);
         queueIndex = 0;
         paused = false;
         speaking = true;
@@ -936,7 +1008,8 @@ public class Tts {
     }
 
     public void speakUnits(java.util.List<String> rawUnits) {
-        if (!ready || rawUnits == null || rawUnits.isEmpty()) return;
+        if (rawUnits == null || rawUnits.isEmpty()) return;
+        if (!ready) { toast("音声エンジンの準備ができていません"); return; }
         queue.clear();
         queueUnitIndex.clear();
         queueGapMs.clear();
@@ -976,9 +1049,7 @@ public class Tts {
                     groupUnits = 1;
                 }
             }
-            queueUnitIndex.add(i);
-            queueGapMs.add(gap);
-            queue.add(t);
+            addQueue(t, i, gap);
             prevRaw = raw;
         }
         if (queue.isEmpty()) return;
@@ -1044,8 +1115,15 @@ public class Tts {
             if (longPause && gap > 0) gap = Math.max(gap, 700);
             if (first) {
                 tts.playSilentUtterance(700, TextToSpeech.QUEUE_FLUSH, "lead");
-                tts.speak("、" + queue.get(i), TextToSpeech.QUEUE_ADD, null,
+                int r = tts.speak("、" + queue.get(i), TextToSpeech.QUEUE_ADD, null,
                         "u" + mySession + "_" + i);
+                if (r == TextToSpeech.ERROR) {
+                    toast("読み上げを開始できませんでした");
+                    speaking = false;
+                    paused = false;
+                    notifyState();
+                    return;
+                }
                 first = false;
             } else {
                 if (gap > 0) {
@@ -1119,8 +1197,10 @@ public class Tts {
                             android.app.PendingIntent.FLAG_UPDATE_CURRENT
                                     | android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification n = new android.app.Notification.Builder(context, "read")
-                    .setContentTitle("読み上げ中")
-                    .setContentText(currentSentence())
+                    .setContentTitle("読み上げ")
+                    .setContentText(paused ? "一時停止中" : "読み上げ中")
+                    .setVisibility(android.app.Notification.VISIBILITY_SECRET)
+                    .setShowWhen(false)
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setOngoing(true)
                     .addAction(new android.app.Notification.Action.Builder(null,
@@ -1154,14 +1234,20 @@ public class Tts {
         notifyState();
     }
 
-    public void shutdown() { if (tts != null) { tts.stop(); tts.shutdown(); } }
+    public void shutdown() {
+        dead = true;
+        ready = false;
+        speaking = false;
+        paused = false;
+        if (active == this) active = null;
+        if (tts != null) { tts.stop(); tts.shutdown(); }
+    }
 }
 EOF_4
 cat > src/com/workbenchnote/readaloud/AccessService.java <<'EOF_5'
 package com.workbenchnote.readaloud;
 
 import android.accessibilityservice.AccessibilityService;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -1187,6 +1273,7 @@ public class AccessService extends AccessibilityService {
     public static AccessService instance;
     private Tts tts;
     private String selectedText = "";
+    private long selectedAt = 0;
     private WindowManager wm;
     private TextView button;
     private android.view.View highlight;
@@ -1225,8 +1312,21 @@ public class AccessService extends AccessibilityService {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    private void clampButtonParams() {
+        if (params == null) return;
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        params.x = Math.max(0, Math.min(params.x, Math.max(0, sw - dp(48))));
+        params.y = Math.max(0, Math.min(params.y, Math.max(0, sh - dp(48))));
+    }
+
     private void showButton() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (button != null && button.getParent() != null) {
+            clampButtonParams();
+            try { wm.updateViewLayout(button, params); } catch (Exception ignored) {}
+            return;
+        }
         button = new TextView(this) {
             @Override
             protected void onDraw(Canvas canvas) {
@@ -1235,7 +1335,7 @@ public class AccessService extends AccessibilityService {
                 android.content.SharedPreferences sp =
                         getSharedPreferences("settings", MODE_PRIVATE);
                 int sc = sp.getInt("speakerColor", Color.rgb(242, 242, 242));
-                paint.setColor(Color.argb(sp.getInt("speakerAlpha", 255),
+                paint.setColor(Color.argb(Math.max(40, sp.getInt("speakerAlpha", 255)),
                         Color.red(sc), Color.green(sc), Color.blue(sc)));
                 float w = getWidth(), h = getHeight();
                 float cx = w * 0.5f, cy = h * 0.5f, s = dp(15);
@@ -1269,6 +1369,8 @@ public class AccessService extends AccessibilityService {
                 getSharedPreferences("settings", MODE_PRIVATE);
         params.x = bprefs.getInt("buttonX", dp(6));
         params.y = bprefs.getInt("buttonY", dp(0));
+        clampButtonParams();
+        button.setContentDescription("読み上げ");
         button.setOnTouchListener(new View.OnTouchListener() {
             private int startX, startY;
             private float touchX, touchY;
@@ -1306,10 +1408,17 @@ public class AccessService extends AccessibilityService {
                         longHandler.removeCallbacks(longRunnable);
                     }
                     if (moved) {
-                        params.x = Math.max(0, startX - dx);
-                        params.y = Math.max(0, startY - dy);
+                        params.x = startX - dx;
+                        params.y = startY - dy;
+                        clampButtonParams();
                         wm.updateViewLayout(button, params);
                     }
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_CANCEL) {
+                    longHandler.removeCallbacks(longRunnable);
+                    moved = false;
+                    longPressed = false;
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
@@ -1432,12 +1541,16 @@ public class AccessService extends AccessibilityService {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(0, 0, 0, 0);
         Button rewind = barButton(bar, "\u23EE");
+        rewind.setContentDescription("前へ");
         rewind.setOnClickListener(v -> { if (tts != null) tts.skip(-1); });
         playButton = barButton(bar, "\u25B6");
+        playButton.setContentDescription("再生・一時停止");
         playButton.setOnClickListener(v -> onPlayPressed());
         Button next = barButton(bar, "\u23ED");
+        next.setContentDescription("次へ");
         next.setOnClickListener(v -> { if (tts != null) tts.skip(1); });
         Button close = barButton(bar, "\u2715");
+        close.setContentDescription("閉じる");
         close.setOnClickListener(v -> {
             if (tts != null) tts.stop();
             endSelection();
@@ -1493,7 +1606,7 @@ public class AccessService extends AccessibilityService {
         android.content.SharedPreferences bprefs2 =
                 getSharedPreferences("settings", MODE_PRIVATE);
         int ic = bprefs2.getInt("iconColor", Color.WHITE);
-        b.setTextColor(Color.argb(bprefs2.getInt("iconAlpha", 255),
+        b.setTextColor(Color.argb(Math.max(40, bprefs2.getInt("iconAlpha", 255)),
                 Color.red(ic), Color.green(ic), Color.blue(ic)));
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setMinWidth(dp(48));
@@ -1531,8 +1644,20 @@ public class AccessService extends AccessibilityService {
             } catch (Exception ignored) {}
         }
         if (texts.isEmpty()) {
-            // 範囲が小さい場合はタップ位置の文字を探す
-            readCurrent();
+            // クリップボードは読まない。小さくタップした時だけ、
+            // 直前に選択した文字（パスワード欄以外）があればそれを読む。
+            boolean tiny = rect.width() < dp(24) && rect.height() < dp(24);
+            boolean fresh = System.currentTimeMillis() - selectedAt < 60000;
+            if (tiny && fresh && selectedText != null
+                    && !selectedText.trim().isEmpty()) {
+                String text = selectedText;
+                selectedText = "";
+                speakText(text);
+            } else {
+                hideBar();
+                Toast.makeText(this, "読める文字がありませんでした",
+                        Toast.LENGTH_SHORT).show();
+            }
             return;
         }
         speakUnits(texts);
@@ -1540,6 +1665,7 @@ public class AccessService extends AccessibilityService {
 
     private void collectText(AccessibilityNodeInfo node, Rect rect, List<String> out,
             java.util.Set<String> seen) {
+        if (node.isPassword()) return;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (Rect.intersects(bounds, rect)) {
@@ -1570,7 +1696,7 @@ public class AccessService extends AccessibilityService {
     private void speakUnits(java.util.List<String> texts) {
         final java.util.List<String> units = new ArrayList<>(texts);
         if (tts == null) {
-            tts = new Tts(this, () -> { tts.speakUnits(units); updatePlayButton(); });
+            tts = Tts.shared(this, () -> { tts.speakUnits(units); updatePlayButton(); });
         } else {
             tts.speakUnits(units);
         }
@@ -1593,7 +1719,7 @@ public class AccessService extends AccessibilityService {
 
     private void speakText(String text) {
         if (tts == null) {
-            tts = new Tts(this, () -> { tts.speak(text); updatePlayButton(); });
+            tts = Tts.shared(this, () -> { tts.speak(text); updatePlayButton(); });
         } else {
             tts.speak(text);
         }
@@ -1690,21 +1816,6 @@ public class AccessService extends AccessibilityService {
         highlight = null;
     }
 
-    private void readCurrent() {
-        String text = selectedText;
-        if (text == null || text.trim().isEmpty()) {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
-                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
-                if (cs != null) text = cs.toString();
-            }
-        }
-        if (text == null || text.trim().isEmpty()) {
-            hideBar();
-            return;
-        }
-        speakText(text);
-    }
 
     // 枠の追随は間引く。広告・動画で画面内容が頻繁に変わるページでも
     // メインスレッドを塞がず、ボタンのタップを処理できるようにするため。
@@ -1733,11 +1844,28 @@ public class AccessService extends AccessibilityService {
         }
         if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             try {
+                AccessibilityNodeInfo src = event.getSource();
+                boolean password = src != null && src.isPassword();
+                if (src != null) src.recycle();
                 CharSequence text = event.getText().isEmpty() ? null : event.getText().get(0);
                 int from = event.getFromIndex();
                 int to = event.getToIndex();
-                if (text != null && from >= 0 && to > from && to <= text.length()) {
-                    selectedText = text.subSequence(from, to).toString();
+                if (password) {
+                    selectedText = "";
+                    selectedAt = 0;
+                } else if (text != null && from >= 0 && to > from && to <= text.length()) {
+                    String sel = text.subSequence(from, to).toString();
+                    // 伏せ字だけの選択は保存しない
+                    if (sel.replaceAll("[\\u2022\\u25CF*\\s]", "").isEmpty()) {
+                        selectedText = "";
+                        selectedAt = 0;
+                    } else {
+                        selectedText = sel;
+                        selectedAt = System.currentTimeMillis();
+                    }
+                } else {
+                    selectedText = "";
+                    selectedAt = 0;
                 }
             } catch (Exception ignored) {}
         }
@@ -1748,10 +1876,43 @@ public class AccessService extends AccessibilityService {
         if (tts != null) tts.stop();
     }
 
+    private void cleanupViews() {
+        refreshHandler.removeCallbacksAndMessages(null);
+        refreshScheduled = false;
+        selectedText = "";
+        selectedAt = 0;
+        try { endSelection(); } catch (Exception ignored) {}
+        try { hideHighlight(); } catch (Exception ignored) {}
+        if (button != null && button.getParent() != null && wm != null) {
+            try { wm.removeView(button); } catch (Exception ignored) {}
+        }
+        button = null;
+        barView = null;
+        selectionView = null;
+        highlight = null;
+        if (instance == this) instance = null;
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        clampButtonParams();
+        if (button != null && button.getParent() != null && wm != null) {
+            try { wm.updateViewLayout(button, params); } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        if (tts != null) tts.stop();
+        cleanupViews();
+        return super.onUnbind(intent);
+    }
+
     @Override
     public void onDestroy() {
-        if (button != null && button.getParent() != null) wm.removeView(button);
-        if (tts != null) tts.shutdown();
+        if (tts != null) tts.stop();
+        cleanupViews();
         super.onDestroy();
     }
 }
@@ -1884,15 +2045,14 @@ fi
 rm -rf gen obj dexout res.zip base.apk aligned.apk assets lib
 mkdir gen obj dexout
 aapt2 compile --no-crunch --dir res -o res.zip
-aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 85 --version-name 2.5
+aapt2 link -o base.apk -I "$AJ" --manifest AndroidManifest.xml res.zip --java gen --min-sdk-version 26 --target-sdk-version 34 --version-code 87 --version-name 2.7
 javac -encoding UTF-8 -source 8 -target 8 -cp "$AJ" -d obj $(find src gen -name '*.java')
 d8 --release --min-api 26 --lib "$AJ" --output dexout $(find obj -name '*.class')
 zip -qj base.apk dexout/classes.dex
 if command -v zipalign >/dev/null 2>&1; then zipalign -f 4 base.apk aligned.apk; else cp base.apk aligned.apk; fi
 # 署名鍵のパスワードは、環境変数か端末内だけの設定ファイルから読む
-KEY_PASSWORD="${KEY_PASSWORD:-}"
 if [ -z "$KEY_PASSWORD" ] && [ -f "$HOME/.config/workbenchnote/read-aloud-key-password" ]; then
-    KEY_PASSWORD="$(cat "$HOME/.config/workbenchnote/read-aloud-key-password")"
+    KEY_PASSWORD=$(cat "$HOME/.config/workbenchnote/read-aloud-key-password")
 fi
 if [ -z "$KEY_PASSWORD" ]; then
     printf "署名鍵のパスワード: "
